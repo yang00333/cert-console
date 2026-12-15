@@ -1,11 +1,12 @@
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, HTTPException, Query
+from fastapi import Body, Depends, FastAPI, Header, HTTPException, Query, Response
 from fastapi.staticfiles import StaticFiles
 
 from app import db
 from app.auth import Actor, get_actor
+from app.bulk import run_bulk_issue
 from app.queries import LIST_COLUMNS, order_by_clause, where_clause
 
 STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
@@ -151,6 +152,23 @@ def revoke_certificate(cert_id: int, actor: Actor = Depends(get_actor)) -> dict:
     finally:
         conn.close()
     return {**detail, "changed": changed}
+
+
+@app.post("/api/bulk-issue")
+def bulk_issue(
+    body: dict = Body(...),
+    idempotency_key: str | None = Header(default=None),
+    actor: Actor = Depends(get_actor),
+) -> Response:
+    """Issue certificates for a course to all eligible learners. Same Idempotency-Key +
+    same body -> the stored result of the one logical operation (A2); different body -> 409
+    (A3). Replays carry `Idempotent-Replayed: true`."""
+    key = (idempotency_key or "").strip()
+    if not key or len(key) > 200:
+        raise HTTPException(400, "Idempotency-Key header is required (1-200 chars)")
+    result_json, replayed = run_bulk_issue(actor, key, body)
+    headers = {"Idempotent-Replayed": "true"} if replayed else {}
+    return Response(content=result_json, media_type="application/json", headers=headers)
 
 
 # Mounted last so /api routes take precedence.

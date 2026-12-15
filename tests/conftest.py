@@ -22,7 +22,12 @@ def _free_port() -> int:
 
 @pytest.fixture(scope="session")
 def server(tmp_path_factory):
-    db_file = tmp_path_factory.mktemp("db") / "test.db"
+    yield from run_server(tmp_path_factory.mktemp("db") / "test.db")
+
+
+def run_server(db_file: Path):
+    """Generator: start uvicorn on db_file, yield {base_url, db}, then stop it. Test modules
+    that mutate shared seed data override `server` with a module-scoped fresh one."""
     port = _free_port()
     env = {**os.environ, "CERT_DB": str(db_file)}
     proc = subprocess.Popen(

@@ -15,7 +15,10 @@ from tests.conftest import ALICE, BOB, run_server
 
 @pytest.fixture(scope="module")
 def server(tmp_path_factory):
-    yield from run_server(tmp_path_factory.mktemp("bulk") / "bulk.db")
+    # 150 ms inside the transaction after the key lookup: concurrent callers overlap in
+    # SQLite every time, so plain BEGIN fails this module (see app/bulk.py _TEST_DELAY_S).
+    yield from run_server(tmp_path_factory.mktemp("bulk") / "bulk.db",
+                          {"CERT_TEST_BULK_DELAY_MS": "150"})
 
 
 def course_id(client, headers, title):

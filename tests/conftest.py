@@ -25,11 +25,11 @@ def server(tmp_path_factory):
     yield from run_server(tmp_path_factory.mktemp("db") / "test.db")
 
 
-def run_server(db_file: Path):
+def run_server(db_file: Path, extra_env: dict | None = None):
     """Generator: start uvicorn on db_file, yield {base_url, db}, then stop it. Test modules
     that mutate shared seed data override `server` with a module-scoped fresh one."""
     port = _free_port()
-    env = {**os.environ, "CERT_DB": str(db_file)}
+    env = {**os.environ, "CERT_DB": str(db_file), **(extra_env or {})}
     proc = subprocess.Popen(
         [sys.executable, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1",
          "--port", str(port), "--log-level", "warning"],

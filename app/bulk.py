@@ -8,13 +8,20 @@ leaves the key unused. See AGENTS.md rules 4-6.
 """
 import hashlib
 import json
+import os
 import sqlite3
+import time
 import uuid
 
 from fastapi import HTTPException
 
 from app import db
 from app.auth import Actor
+
+# Test seam: widens the window between "key not found" and the first write, so concurrent
+# tests reliably overlap inside SQLite. Without it a ~1 ms transaction never races and the
+# A2 test passed even with plain BEGIN (mutation check, see ai/decision-log.md). Unset = 0.
+_TEST_DELAY_S = float(os.environ.get("CERT_TEST_BULK_DELAY_MS", "0")) / 1000
 
 
 class Outcome:
@@ -62,6 +69,8 @@ def _locked(conn: sqlite3.Connection, actor: Actor, key: str, req_hash: str,
             raise HTTPException(409, "Idempotency-Key was already used with a different request")
         conn.execute("ROLLBACK")
         return existing["result_json"], True
+    if _TEST_DELAY_S:
+        time.sleep(_TEST_DELAY_S)
 
     course = conn.execute(
         "SELECT id, title FROM courses WHERE id = ? AND tenant_id = ?",

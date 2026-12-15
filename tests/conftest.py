@@ -2,6 +2,7 @@
 running on a temp DB and a free port. Never use FastAPI's TestClient here."""
 import os
 import socket
+import sqlite3
 import subprocess
 import sys
 import time
@@ -55,3 +56,27 @@ def server(tmp_path_factory):
 def client(server):
     with httpx.Client(base_url=server["base_url"], timeout=60) as c:
         yield c
+
+
+ALICE = {"Authorization": "Bearer alice-token"}
+BOB = {"Authorization": "Bearer bob-token"}
+
+
+@pytest.fixture
+def sql(server):
+    """Read-only SQL against the server's DB file, to check side effects directly."""
+    def run(query: str, params=()):
+        conn = sqlite3.connect(f"file:{server['db']}?mode=ro", uri=True)
+        try:
+            return conn.execute(query, params).fetchall()
+        finally:
+            conn.close()
+    return run
+
+
+def find_cert(client, headers, learner: str, course: str) -> dict:
+    r = client.get("/api/certificates", headers=headers, params={"q": learner, "page_size": 100})
+    assert r.status_code == 200, r.text
+    matches = [c for c in r.json()["items"] if c["course_title"] == course]
+    assert len(matches) == 1, matches
+    return matches[0]

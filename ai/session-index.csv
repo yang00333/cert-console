@@ -1,0 +1,2 @@
+session_id,tool,model,started_at,ended_at,export_file,purpose,related_commits
+a330035d-3374-4db0-a4eb-96a3d420588d,Claude Code (desktop app),claude-opus-5-5,2026-12-15T06:22:44Z,2026-12-15T07:04:25Z,ai/sessions/a330035d-3374-4db0-a4eb-96a3d420588d.jsonl,"Planning, AGENTS.md, build steps 1-6, verification (tests, mutation checks), README, AI evidence files","7a3fc06 d0ff4c0 f3c1e25 fab31f7 50b0038 8605a0e 59b42c2 35ed019 b3dc489 d465310 + AI evidence commit"

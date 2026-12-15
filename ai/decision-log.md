@@ -1,10 +1,11 @@
 # Decision log
 
-Session IDs refer to rows in `ai/session-index.csv` (to be filled from the session export).
+Session IDs refer to rows in `ai/session-index.csv`. All times are UTC.
 
 ## D1. A2 concurrency test did not detect a broken lock: added a race-widening test seam
 
-- **Session:** Claude Code desktop session (planning + steps 1–3); ID to be filled from export.
+- **Session:** `a330035d-3374-4db0-a4eb-96a3d420588d` (Claude Code desktop, claude-opus-5-5), steps 1–3.
+- **Time:** 2026-12-15T06:40:30Z (commit `8605a0e`).
 - **Context:** Bulk issue runs as one SQLite transaction opened with `BEGIN IMMEDIATE`, so
   concurrent requests with the same Idempotency-Key serialise and later ones replay the stored
   result (AGENTS.md rules 4–5). AGENTS.md requires one mutation check: swap to plain `BEGIN`
@@ -24,11 +25,12 @@ Session IDs refer to rows in `ai/session-index.csv` (to be filled from the sessi
   - Restored `BEGIN IMMEDIATE`: full suite `30 passed`.
 - **Tradeoff:** a test-only env var in production code, accepted over a probabilistic
   many-iteration race test (slower and still flaky to detect).
-- **Commit:** the commit that adds this file.
+- **Commit:** `8605a0e`.
 
 ## D2. A6 tiebreaker: only the explicit ORDER BY check catches its removal
 
-- **Session:** same Claude Code desktop session (step 4); ID to be filled from export.
+- **Session:** `a330035d-3374-4db0-a4eb-96a3d420588d`, step 4.
+- **Time:** 2026-12-15T06:48:46Z (commit `35ed019`).
 - **Decision (user correction to the AI plan):** the plan relied on "export twice and compare"
   to prove stable ordering. The user pointed out SQLite returns ties in id order by accident, so
   that comparison cannot detect a missing tiebreaker, and required DESC sorts on heavily tied
@@ -45,4 +47,18 @@ Session IDs refer to rows in `ai/session-index.csv` (to be filled from the sessi
   - Restored with `git checkout app/queries.py`; suite back to `37 passed`.
 - **Takeaway:** the user's concern was correct. The explicit check is the real guard; the
   integration test guards exact rows, order of non-tied keys, and repeatability.
-- **Commit:** the commit that adds this entry.
+- **Commit:** `35ed019` (step 4 code in `59b42c2`).
+
+## D3. Accepted: BEGIN IMMEDIATE for bulk-issue idempotency
+
+- **Session:** `a330035d-3374-4db0-a4eb-96a3d420588d`, planning and step 3.
+- **Time:** 2026-12-15T06:39:20Z (commit `50b0038`).
+- **Suggestion (accepted as proposed):** the AI plan ran each bulk issue as one SQLite transaction
+  opened with `BEGIN IMMEDIATE`: key lookup, 409 check, tenant course check, certificates, ISSUE
+  audits and the stored result commit together, so same-key callers serialise on the writer lock
+  and replay the stored result. The plan named the failure mode of a plain `BEGIN`
+  (read→write upgrade fails with SQLITE_BUSY without waiting).
+- **Verification:** the D1 mutation check. With the race made reliable, plain `BEGIN` fails A2
+  with HTTP 500s; `BEGIN IMMEDIATE` passes (`30 passed`). Also checked manually with curl: 10
+  concurrent same-key requests gave one `operation_id`, all 200, and one `bulk_operations` row.
+- **Commit:** `50b0038` (implementation), `8605a0e` (verification).

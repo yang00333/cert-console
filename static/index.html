@@ -3,9 +3,336 @@
 <head>
   <meta charset="utf-8">
   <title>Certificate Admin Console</title>
+  <style>
+    body { font-family: system-ui, sans-serif; margin: 1rem 2rem; color: #222; }
+    h1 { font-size: 1.3rem; } h2 { font-size: 1.05rem; margin: 0 0 .5rem; }
+    section { border: 1px solid #ccc; padding: .75rem 1rem; margin: .75rem 0; }
+    table { border-collapse: collapse; width: 100%; font-size: .9rem; }
+    th, td { border-bottom: 1px solid #ddd; padding: .3rem .5rem; text-align: left; }
+    tbody tr.clickable { cursor: pointer; } tbody tr.clickable:hover { background: #f3f6ff; }
+    tr.selected { background: #e6edff; }
+    .row { display: flex; gap: .5rem; align-items: center; flex-wrap: wrap; margin-bottom: .5rem; }
+    .error { color: #b00020; } .muted { color: #666; } .ok { color: #116611; }
+    .status-REVOKED { color: #b00020; font-weight: 600; } .status-ACTIVE { color: #116611; font-weight: 600; }
+    .layout { display: grid; grid-template-columns: 3fr 2fr; gap: 1rem; }
+    dl { display: grid; grid-template-columns: max-content 1fr; gap: .2rem .8rem; margin: 0 0 .5rem; }
+    dt { font-weight: 600; } dd { margin: 0; }
+    code { font-size: .85rem; }
+  </style>
 </head>
 <body>
+<div id="app">
   <h1>Certificate Admin Console</h1>
-  <p>UI arrives in step 5.</p>
+
+  <section>
+    <div class="row">
+      <label>Acting as
+        <select v-model="token" @change="onActorChange" :disabled="!actors.length">
+          <option v-for="a in actors" :key="a.token" :value="a.token">{{ a.email }} ({{ a.tenant }}, {{ a.tz }})</option>
+        </select>
+      </label>
+      <span v-if="actorsError" class="error">Could not load actors: {{ actorsError }}</span>
+    </div>
+  </section>
+
+  <div class="layout" v-if="token">
+    <div>
+      <!-- 2. Certificate list -->
+      <section>
+        <h2>Certificates</h2>
+        <form class="row" @submit.prevent="search">
+          <input v-model="qInput" placeholder="Learner name or serial" size="28">
+          <button type="submit">Search</button>
+          <label>Sort
+            <select v-model="sort" @change="reloadFirstPage">
+              <option value="issue_date">Issue date (local)</option>
+              <option value="learner_name">Learner</option>
+              <option value="course_title">Course</option>
+              <option value="serial">Serial</option>
+            </select>
+          </label>
+          <select v-model="order" @change="reloadFirstPage">
+            <option value="desc">Desc</option>
+            <option value="asc">Asc</option>
+          </select>
+          <button type="button" @click="exportCsv" :disabled="exporting">{{ exporting ? 'Exporting…' : 'Export CSV' }}</button>
+        </form>
+        <p v-if="exportError" class="error">Export failed: {{ exportError }}</p>
+        <p v-if="exportDone" class="ok">{{ exportDone }}</p>
+
+        <p v-if="list.loading" class="muted">Loading…</p>
+        <p v-else-if="list.error" class="error">Error loading certificates: {{ list.error }} <button @click="loadList">Retry</button></p>
+        <p v-else-if="list.items.length === 0" class="muted">No certificates found</p>
+        <table v-else>
+          <thead><tr><th>Serial</th><th>Learner</th><th>Course</th><th>Issued (local)</th><th>Status</th></tr></thead>
+          <tbody>
+            <tr v-for="c in list.items" :key="c.id" class="clickable" :class="{ selected: detail.data && detail.data.id === c.id }" @click="openDetail(c.id)">
+              <td><code>{{ c.serial }}</code></td><td>{{ c.learner_name }}</td><td>{{ c.course_title }}</td>
+              <td>{{ c.issued_at_local }}</td><td :class="'status-' + c.status">{{ c.status }}</td>
+            </tr>
+          </tbody>
+        </table>
+        <div class="row" v-if="!list.loading && !list.error && list.total > 0" style="margin-top:.5rem">
+          <button @click="goPage(page - 1)" :disabled="page <= 1">Prev</button>
+          <span>Page {{ page }} of {{ totalPages }} · {{ list.total }} total</span>
+          <button @click="goPage(page + 1)" :disabled="page >= totalPages">Next</button>
+        </div>
+      </section>
+
+      <!-- 4. Bulk issue -->
+      <section>
+        <h2>Bulk issue</h2>
+        <div class="row">
+          <select v-model="bulk.courseId" @change="bulk.pendingKey = null">
+            <option :value="null" disabled>Choose a course</option>
+            <option v-for="c in courses" :key="c.id" :value="c.id">{{ c.title }}</option>
+          </select>
+          <button @click="bulkIssue" :disabled="bulk.pending || bulk.courseId === null">
+            {{ bulk.pending ? 'Issuing…' : (bulk.pendingKey ? 'Retry issue' : 'Issue to all eligible learners') }}
+          </button>
+        </div>
+        <p v-if="coursesError" class="error">Could not load courses: {{ coursesError }}</p>
+        <p v-if="bulk.pending" class="muted">Operation in progress (key <code>{{ bulk.pendingKey }}</code>)…</p>
+        <p v-if="bulk.error" class="error">{{ bulk.error }}</p>
+        <div v-if="bulk.result">
+          <p class="ok">
+            Operation #{{ bulk.result.operation_id }} for {{ bulk.result.course_title }}:
+            {{ bulk.result.summary.issued }} issued, {{ bulk.result.summary.skipped }} skipped, {{ bulk.result.summary.failed }} failed
+            <span v-if="bulk.replayed" class="muted">(replayed earlier result)</span>
+          </p>
+          <table>
+            <thead><tr><th>Learner</th><th>Status</th><th>Reason</th></tr></thead>
+            <tbody>
+              <tr v-for="o in bulk.result.outcomes" :key="o.learner_id">
+                <td>{{ o.learner_name }}</td><td>{{ o.outcome }}</td><td>{{ o.reason || (o.serial ? 'serial ' + o.serial : '') }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+
+    <!-- 3. Detail -->
+    <section>
+      <h2>Certificate detail</h2>
+      <p v-if="!detail.id" class="muted">Select a certificate from the list.</p>
+      <p v-else-if="detail.loading" class="muted">Loading…</p>
+      <p v-else-if="detail.error" class="error">{{ detail.error }}</p>
+      <div v-else-if="detail.data">
+        <dl>
+          <dt>Serial</dt><dd><code>{{ detail.data.serial }}</code></dd>
+          <dt>Course</dt><dd>{{ detail.data.course_title }}</dd>
+          <dt>Learner</dt><dd>{{ detail.data.learner_name }}</dd>
+          <dt>Issued (local)</dt><dd>{{ detail.data.issued_at_local }} <span class="muted">{{ detail.data.tz }}</span></dd>
+          <dt>Issue date</dt><dd>{{ detail.data.issue_date }}</dd>
+          <dt>Issued (UTC)</dt><dd class="muted">{{ detail.data.issued_at_utc }}</dd>
+          <dt>Status</dt><dd :class="'status-' + detail.data.status">{{ detail.data.status }}</dd>
+          <template v-if="detail.data.revoked_at"><dt>Revoked at (UTC)</dt><dd>{{ detail.data.revoked_at }}</dd></template>
+        </dl>
+
+        <div v-if="detail.data.status === 'ACTIVE'" class="row">
+          <button v-if="!revoke.confirming" @click="revoke.confirming = true">Revoke…</button>
+          <template v-else>
+            <span>Revoke this certificate? This cannot be undone.</span>
+            <button @click="doRevoke" :disabled="revoke.pending">{{ revoke.pending ? 'Revoking…' : 'Yes, revoke' }}</button>
+            <button @click="revoke.confirming = false" :disabled="revoke.pending">Cancel</button>
+          </template>
+        </div>
+        <p v-if="revoke.error" class="error">Revoke failed: {{ revoke.error }}</p>
+        <p v-if="revoke.message" class="ok">{{ revoke.message }}</p>
+
+        <h2 style="margin-top:.75rem">Audit events</h2>
+        <p v-if="!detail.data.audit.length" class="muted">No audit events.</p>
+        <table v-else>
+          <thead><tr><th>Action</th><th>Actor</th><th>At (UTC)</th></tr></thead>
+          <tbody><tr v-for="e in detail.data.audit" :key="e.id"><td>{{ e.action }}</td><td>{{ e.actor }}</td><td>{{ e.created_at }}</td></tr></tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+</div>
+
+<script src="vendor/vue.global.prod.js"></script>
+<script>
+const { createApp, reactive, ref, computed } = Vue;
+
+class ApiError extends Error {
+  constructor(status, message) { super(message); this.status = status; }
+}
+
+createApp({
+  setup() {
+    const actors = ref([]), actorsError = ref('');
+    const token = ref('');
+    const courses = ref([]), coursesError = ref('');
+    const qInput = ref(''), q = ref(''), sort = ref('issue_date'), order = ref('desc');
+    const page = ref(1), pageSize = 20;
+    const list = reactive({ loading: false, error: '', items: [], total: 0 });
+    const detail = reactive({ id: null, loading: false, error: '', data: null });
+    const revoke = reactive({ confirming: false, pending: false, error: '', message: '' });
+    const bulk = reactive({ courseId: null, pending: false, pendingKey: null, result: null, replayed: false, error: '' });
+    const exporting = ref(false), exportError = ref(''), exportDone = ref('');
+    let listSeq = 0, detailSeq = 0, actorSeq = 0;  // ignore responses that arrive after a newer request
+
+    const totalPages = computed(() => Math.max(1, Math.ceil(list.total / pageSize)));
+
+    async function api(path, opts = {}) {
+      const res = await fetch(path, {
+        ...opts,
+        headers: { Authorization: 'Bearer ' + token.value, ...(opts.headers || {}) },
+      });
+      if (!res.ok) {
+        let msg = res.status + ' ' + res.statusText;
+        try { const b = await res.json(); if (b.detail) msg = typeof b.detail === 'string' ? b.detail : JSON.stringify(b.detail); } catch (_) {}
+        throw new ApiError(res.status, msg);
+      }
+      return res;
+    }
+
+    function listParams() {
+      const p = new URLSearchParams({ sort: sort.value, order: order.value });
+      if (q.value) p.set('q', q.value);
+      return p;
+    }
+
+    async function loadList() {
+      const seq = ++listSeq;
+      list.loading = true; list.error = '';
+      const p = listParams(); p.set('page', page.value); p.set('page_size', pageSize);
+      try {
+        const body = await (await api('/api/certificates?' + p)).json();
+        if (seq !== listSeq) return;
+        list.items = body.items; list.total = body.total;
+      } catch (e) {
+        if (seq !== listSeq) return;
+        list.items = []; list.total = 0; list.error = e.message;
+      } finally {
+        if (seq === listSeq) list.loading = false;
+      }
+    }
+
+    function reloadFirstPage() { page.value = 1; loadList(); }
+    function search() { q.value = qInput.value.trim(); reloadFirstPage(); }
+    function goPage(n) { if (n < 1 || n > totalPages.value) return; page.value = n; loadList(); }
+
+    async function openDetail(id) {
+      const seq = ++detailSeq;
+      Object.assign(detail, { id, loading: true, error: '', data: null });
+      Object.assign(revoke, { confirming: false, pending: false, error: '', message: '' });
+      try {
+        const body = await (await api('/api/certificates/' + id)).json();
+        if (seq === detailSeq) detail.data = body;
+      } catch (e) {
+        if (seq === detailSeq) detail.error = e.status === 404 ? 'Certificate not found.' : 'Error: ' + e.message;
+      } finally {
+        if (seq === detailSeq) detail.loading = false;
+      }
+    }
+
+    async function doRevoke() {
+      const id = detail.data.id, seq = detailSeq;
+      revoke.pending = true; revoke.error = ''; revoke.message = '';
+      try {
+        const body = await (await api('/api/certificates/' + id + '/revoke', { method: 'POST' })).json();
+        if (seq !== detailSeq) return;
+        detail.data = body;
+        revoke.message = body.changed ? 'Certificate revoked.' : 'Certificate was already revoked.';
+        revoke.confirming = false;
+        loadList();
+      } catch (e) {
+        if (seq === detailSeq) revoke.error = e.message;
+      } finally {
+        if (seq === detailSeq) revoke.pending = false;
+      }
+    }
+
+    async function bulkIssue() {
+      if (bulk.pending || bulk.courseId === null) return;
+      // One key per logical submission; kept only when the request may not have reached the
+      // server (network error), so a retry replays instead of issuing twice.
+      if (!bulk.pendingKey) bulk.pendingKey = crypto.randomUUID();
+      const seq = actorSeq;
+      bulk.pending = true; bulk.error = ''; bulk.result = null; bulk.replayed = false;
+      try {
+        const res = await api('/api/bulk-issue', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'Idempotency-Key': bulk.pendingKey },
+          body: JSON.stringify({ course_id: bulk.courseId }),
+        });
+        const body = await res.json();
+        if (seq !== actorSeq) return;
+        bulk.result = body;
+        bulk.replayed = res.headers.get('Idempotent-Replayed') === 'true';
+        bulk.pendingKey = null;
+        loadList();
+      } catch (e) {
+        if (seq !== actorSeq) return;
+        if (e instanceof ApiError) {
+          bulk.pendingKey = null;  // the server answered; next click is a new operation
+          bulk.error = e.status === 409 ? 'Conflict: this request key was already used for a different request. Nothing was issued; please submit again.'
+                     : e.status === 404 ? 'Course not found for your tenant. Nothing was issued.'
+                     : 'Bulk issue failed: ' + e.message;
+        } else {
+          bulk.error = 'Network error: the result is unknown. Click "Retry issue" to retry safely with the same key.';
+        }
+      } finally {
+        if (seq === actorSeq) bulk.pending = false;
+      }
+    }
+
+    async function exportCsv() {
+      exporting.value = true; exportError.value = ''; exportDone.value = '';
+      try {
+        const blob = await (await api('/api/certificates/export.csv?' + listParams())).blob();
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url; a.download = 'certificates.csv';
+        document.body.appendChild(a); a.click(); a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        exportDone.value = 'Downloaded certificates.csv (' + Math.round(blob.size / 1024) + ' KB).';
+      } catch (e) {
+        exportError.value = e.message;
+      } finally {
+        exporting.value = false;
+      }
+    }
+
+    async function loadCourses() {
+      const seq = actorSeq;
+      coursesError.value = ''; courses.value = [];
+      try {
+        const body = await (await api('/api/courses')).json();
+        if (seq === actorSeq) courses.value = body;
+      } catch (e) {
+        if (seq === actorSeq) coursesError.value = e.message;
+      }
+    }
+
+    function onActorChange() {
+      actorSeq++; detailSeq++;
+      qInput.value = ''; q.value = ''; page.value = 1;
+      Object.assign(detail, { id: null, loading: false, error: '', data: null });
+      Object.assign(revoke, { confirming: false, pending: false, error: '', message: '' });
+      Object.assign(bulk, { courseId: null, pending: false, pendingKey: null, result: null, replayed: false, error: '' });
+      exportError.value = ''; exportDone.value = '';
+      loadCourses(); loadList();
+    }
+
+    (async () => {
+      try {
+        const res = await fetch('/api/actors');
+        if (!res.ok) throw new Error(res.status + ' ' + res.statusText);
+        actors.value = await res.json();
+        if (actors.value.length) { token.value = actors.value[0].token; onActorChange(); }
+      } catch (e) { actorsError.value = e.message; }
+    })();
+
+    return { actors, actorsError, token, courses, coursesError, qInput, sort, order, page, list,
+             totalPages, detail, revoke, bulk, exporting, exportError, exportDone, loadList,
+             reloadFirstPage, search, goPage, openDetail, doRevoke, bulkIssue, exportCsv,
+             onActorChange };
+  },
+}).mount('#app');
+</script>
 </body>
 </html>

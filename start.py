@@ -6,6 +6,7 @@ The app initialises (and seeds) the database on startup if the DB file does not 
 import argparse
 import hashlib
 import os
+import socket
 import subprocess
 import sys
 from pathlib import Path
@@ -29,12 +30,47 @@ def ensure_venv() -> None:
         STAMP.write_text(digest)
 
 
+def port_in_use(host: str, port: int) -> bool:
+    """Same bind uvicorn will attempt (SO_REUSEADDR, like uvicorn), so TIME_WAIT is not a
+    false positive but a live listener is."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            s.bind((host, port))
+        except OSError:
+            return True
+    return False
+
+
+def listener_pids(port: int) -> str:
+    """Best effort: PIDs listening on the port, via lsof if available."""
+    try:
+        out = subprocess.run(
+            ["lsof", "-t", f"-iTCP:{port}", "-sTCP:LISTEN"],
+            capture_output=True, text=True, timeout=5,
+        ).stdout.split()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return ", ".join(out)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--reset", action="store_true", help="delete and re-seed the demo DB")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8000)
     args = parser.parse_args()
+
+    # Before installing, resetting or seeding anything: fail fast on a busy port.
+    if port_in_use(args.host, args.port):
+        pids = listener_pids(args.port)
+        who = f" by PID {pids}" if pids else ""
+        print(
+            f"Port {args.port} on {args.host} is already in use{who}.\n"
+            f"Stop that process or pass --port <other>. Nothing was reset or started.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
 
     in_venv = Path(sys.prefix).resolve() == VENV.resolve()
     if not in_venv:

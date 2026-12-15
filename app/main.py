@@ -2,10 +2,12 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import Body, Depends, FastAPI, Header, HTTPException, Query, Response
+from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from app import db
 from app.auth import Actor, get_actor
+from app import export
 from app.bulk import run_bulk_issue
 from app.queries import LIST_COLUMNS, order_by_clause, where_clause
 
@@ -85,6 +87,22 @@ def list_certificates(
     finally:
         conn.close()
     return {"items": [dict(r) for r in rows], "total": total, "page": page, "page_size": page_size}
+
+
+@app.get("/api/certificates/export.csv")
+def export_csv(
+    q: str | None = None,
+    sort: str = "issue_date",
+    order: str = "desc",
+    actor: Actor = Depends(get_actor),
+) -> StreamingResponse:
+    """Declared before /api/certificates/{cert_id} so 'export.csv' is not parsed as an id."""
+    sql, params = export.prepare(actor.tenant_id, q, sort, order)
+    return StreamingResponse(
+        export.stream_csv(sql, params),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="certificates.csv"'},
+    )
 
 
 def _load_detail(conn, actor: Actor, cert_id: int) -> dict | None:
